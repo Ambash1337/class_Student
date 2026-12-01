@@ -5,13 +5,6 @@
 #include <utility>
 #include <windows.h> 
 
-// структура зоны склада (параметры среды для проверки условий хранения)
-struct WarehouseZone {
-    std::string zone_code;
-    double current_temp = 20.0;
-    bool has_cushion_racks = false;
-};
-
 //предмет
 class Item {
 private:
@@ -35,7 +28,7 @@ public:
     explicit Item(std::string item_sku, std::string item_title, std::string item_cat, double side)
         : Item(std::move(item_sku), std::move(item_title), std::move(item_cat), side, side, side) {}
 
-    // Виртуальный деструктор для безопасного полиморфного удаления (delete item) ===
+    // Виртуальный деструктор для безопасного полиморфного удаления (delete item)
     virtual ~Item() = default;
 
     // возврат константной ссылки 
@@ -48,15 +41,15 @@ public:
         return width * height * length;
     }
 
-    // чисто виртуальный метод: расчет суточной стоимости хранения (делает Item абстрактным)
+    // чисто виртуальный метод расчета стоимости хранения
     virtual double calculate_storage_cost() const = 0;
 
-    // виртуальный метод проверки совместимости с зоной склада (связь-зависимость)
-    virtual bool can_store_in(const WarehouseZone& zone) const {
+    // проверка условий хранения на стеллаже
+    virtual bool can_store_on(double rack_temp, bool rack_has_cushion) const {
         return true;
     }
 
-    // добавлено слово virtual, чтобы метод мог переопределяться в наследниках ===
+    // виртуальный метод для переопределения в наследниках
     virtual void print_info() const {
         std::cout << "[" << sku << "] " << title 
                   << " | Категория: " << category 
@@ -65,7 +58,7 @@ public:
     }
 };
 
-// класс стандартного товара (наследник с базовой реализацией стоимости)
+// класс обычного товара
 class StandardItem : public Item {
 public:
     StandardItem(std::string item_sku, std::string item_title, std::string item_cat,
@@ -75,7 +68,6 @@ public:
     explicit StandardItem(std::string item_sku, std::string item_title, std::string item_cat, double side)
         : Item(std::move(item_sku), std::move(item_title), std::move(item_cat), side) {}
 
-    // переопределение расчета стоимости для обычного товара
     double calculate_storage_cost() const override {
         return get_volume() * 120.0;
     }
@@ -105,20 +97,13 @@ public:
     double get_max_impact_force() const { return max_impact_force; }
     bool get_requires_cushioning() const { return requires_cushioning; }
 
-    // переопределение расчета стоимости: повышенный тариф и наценка за упаковку
+    // тариф и проверка наличия мягких полок на стеллаже
     double calculate_storage_cost() const override {
-        double cost = get_volume() * 250.0;
-        if (requires_cushioning) {
-            cost += 50.0;
-        }
-        return cost;
+        return get_volume() * 250.0 + (requires_cushioning ? 50.0 : 0.0);
     }
 
-    // проверка наличия амортизирующих полок в зоне склада
-    bool can_store_in(const WarehouseZone& zone) const override {
-        if (requires_cushioning && !zone.has_cushion_racks) {
-            return false;
-        }
+    bool can_store_on(double rack_temp, bool rack_has_cushion) const override {
+        if (requires_cushioning && !rack_has_cushion) return false;
         return true;
     }
 
@@ -131,7 +116,7 @@ public:
     }
 };
 
-// класс скоропортящегося товара (наследник с контролем температуры и срока годности)
+// класс скоропортящегося товара
 class PerishableItem : public Item {
 private:
     double required_temp = 4.0;
@@ -143,14 +128,12 @@ public:
         : Item(std::move(item_sku), std::move(item_title), std::move(item_cat), w, h, l),
           required_temp(temp), shelf_life_days(days) {}
 
-    // переопределение расчета стоимости: надбавка за охлаждение
     double calculate_storage_cost() const override {
         return get_volume() * 320.0 + (required_temp < 0.0 ? 100.0 : 40.0);
     }
 
-    // проверка температуры: склад не должен быть теплее требуемой нормы
-    bool can_store_in(const WarehouseZone& zone) const override {
-        return (zone.current_temp <= required_temp + 2.0);
+    bool can_store_on(double rack_temp, bool rack_has_cushion) const override {
+        return rack_temp <= required_temp + 2.0;
     }
 
     void print_info() const override {
@@ -161,17 +144,34 @@ public:
     }
 };
 
+// структура стеллажа (зона адресного хранения внутри склада)
+struct Rack {
+    std::string code;               // номер/код стеллажа (например, "A-1")
+    double max_capacity = 0.0;      // вместимость конкретного стеллажа
+    double temperature = 20.0;      // температурный режим зоны стеллажа
+    bool has_cushioning = false;    // оборудован ли стеллаж амортизацией
+    std::vector<Item*> items;       // товары, лежащие именно на этом стеллаже
+
+    double get_used_volume() const {
+        double total = 0.0;
+        for (const Item* item : items) {
+            total += item->get_volume();
+        }
+        return total;
+    }
+};
+
 // 2. склад (контейнер-владелец)
 class Warehouse {
 private:
     std::string name;
-    double max_capacity = 0.0;       // Максимальный вмещаемый объем
-    std::vector<Item*> storage;      // Хранилище указателей на объекты в куче
-    WarehouseZone zone;              // композиция: склад содержит зону с условиями хранения
+    // список стеллажей склада (композиция)
+    std::vector<Rack> racks;
 
 public:
-    Warehouse(std::string wh_name, double capacity, WarehouseZone wh_zone = {"DEFAULT", 20.0, true})
-        : name(std::move(wh_name)), max_capacity(capacity), zone(std::move(wh_zone)) {}
+    // конструктор склада
+    Warehouse(std::string wh_name)
+        : name(std::move(wh_name)) {}
 
     // запрет копирования объекта склада
     Warehouse(const Warehouse&) = delete;
@@ -179,25 +179,44 @@ public:
 
     // деструктор
     ~Warehouse() {
-        for (Item* item : storage) {
-            delete item;
+        // очищаем память товаров со всех стеллажей
+        for (Rack& rack : racks) {
+            for (Item* item : rack.items) {
+                delete item;
+            }
         }
+    }
+
+    // добавление нового стеллажа/зоны на склад
+    void add_rack(std::string code, double capacity, double temp = 20.0, bool cushioning = false) {
+        racks.push_back({std::move(code), capacity, temp, cushioning, {}});
+    }
+
+    // общая вместимость всех стеллажей склада
+    double get_total_capacity() const {
+        double total = 0.0;
+        for (const Rack& rack : racks) {
+            total += rack.max_capacity;
+        }
+        return total;
     }
 
     // занятый объем
     double get_current_volume() const {
         double total = 0.0;
-        for (const Item* item : storage) {
-            total += item->get_volume();
+        for (const Rack& rack : racks) {
+            total += rack.get_used_volume();
         }
         return total;
     }
 
-    // расчет суммарной выручки за хранение по всем товарам склада через полиморфизм
+    // подсчет дневной выручки по всем стеллажам
     double calculate_daily_revenue() const {
         double revenue = 0.0;
-        for (const Item* item : storage) {
-            revenue += item->calculate_storage_cost();
+        for (const Rack& rack : racks) {
+            for (const Item* item : rack.items) {
+                revenue += item->calculate_storage_cost();
+            }
         }
         return revenue;
     }
@@ -206,30 +225,46 @@ public:
     bool add_item(Item* item) {
         if (!item) return false;
 
-        if (get_current_volume() + item->get_volume() > max_capacity) {
-            std::cout << "Ошибка: Склад '" << name << "' переполнен! Нельзя принять " 
-                      << item->get_title() << "\n";
-            return false;
+        // ищем первый подходящий по условиям и месту стеллаж
+        for (Rack& rack : racks) {
+            bool has_space = (rack.get_used_volume() + item->get_volume() <= rack.max_capacity);
+            bool conditions_ok = item->can_store_on(rack.temperature, rack.has_cushioning);
+
+            if (has_space && conditions_ok) {
+                rack.items.push_back(item);
+                std::cout << "[Приемка] Товар '" << item->get_title() 
+                          << "' размещен на складе '" << name << "', стеллаж [" << rack.code << "]\n";
+                return true;
+            }
         }
 
-        // проверка совместимости условий зоны и требований груза
-        if (!item->can_store_in(zone)) {
-            std::cout << "Отказ: Товар '" << item->get_title() 
-                      << "' не может храниться в зоне '" << zone.zone_code << "' по условиям среды!\n";
-            return false;
-        }
+        std::cout << "Ошибка: На складе '" << name << "' нет подходящего стеллажа или места для '" 
+                  << item->get_title() << "'\n";
+        return false;
+    }
 
-        storage.push_back(item);
-        return true;
+    // поиск товара по артикулу (возвращает точный адрес)
+    std::string find_item_location(const std::string& sku) const {
+        for (const Rack& rack : racks) {
+            for (const Item* item : rack.items) {
+                if (item->get_sku() == sku) {
+                    return "Склад '" + name + "', стеллаж [" + rack.code + "]";
+                }
+            }
+        }
+        return "Товар [" + sku + "] на складе '" + name + "' не найден";
     }
 
     // передача товара по артикулу
     Item* take_item(const std::string& sku) {
-        for (auto it = storage.begin(); it != storage.end(); ++it) {
-            if ((*it)->get_sku() == sku) {
-                Item* target = *it;
-                storage.erase(it); // Убираем из вектора склада
-                return target;     // Отдаем наружу
+        // ищем товар по всем стеллажам и снимаем его с нужной полки
+        for (Rack& rack : racks) {
+            for (auto it = rack.items.begin(); it != rack.items.end(); ++it) {
+                if ((*it)->get_sku() == sku) {
+                    Item* target = *it;
+                    rack.items.erase(it); // Убираем из вектора склада
+                    return target;        // Отдаем наружу
+                }
             }
         }
         return nullptr;
@@ -238,8 +273,10 @@ public:
     // подсчет товаров по категориям
     std::map<std::string, int> get_category_stats() const {
         std::map<std::string, int> stats;
-        for (const Item* item : storage) {
-            stats[item->get_category()]++;
+        for (const Rack& rack : racks) {
+            for (const Item* item : rack.items) {
+                stats[item->get_category()]++;
+            }
         }
         return stats;
     }
@@ -247,17 +284,21 @@ public:
     void print_inventory() const {
         std::cout << "========================================\n";
         std::cout << "Склад: " << name << "\n";
-        std::cout << "Загрузка: " << get_current_volume() << " / " << max_capacity << " м3\n";
-        std::cout << "Суточная выручка склада: " << calculate_daily_revenue() << " руб.\n";
-        std::cout << "Всего единиц груза: " << storage.size() << "\n";
+        std::cout << "Загрузка: " << get_current_volume() << " / " << get_total_capacity() << " м3\n";
+        std::cout << "Суточная выручка: " << calculate_daily_revenue() << " руб.\n";
         
-        std::cout << "\nСписок товаров:\n";
-        if (storage.empty()) {
-            std::cout << "  (склад пуст)\n";
-        } else {
-            for (const Item* item : storage) {
-                std::cout << "  ";
-                item->print_info();
+        // вывод инвентаря с разбивкой по конкретным стеллажам
+        std::cout << "\nЗоны и стеллажи:\n";
+        for (const Rack& rack : racks) {
+            std::cout << "  [Стеллаж " << rack.code << " | Темп: " << rack.temperature 
+                      << "°C | Занято: " << rack.get_used_volume() << "/" << rack.max_capacity << " м3]\n";
+            if (rack.items.empty()) {
+                std::cout << "    (пусто)\n";
+            } else {
+                for (const Item* item : rack.items) {
+                    std::cout << "    ";
+                    item->print_info();
+                }
             }
         }
 
@@ -292,26 +333,30 @@ bool transfer_item(Warehouse& from, Warehouse& to, const std::string& sku) {
 int main() {
     SetConsoleOutputCP(CP_UTF8);
 
-    Warehouse central_hub("Центральный склад", 50.0, {"HUB-Z1", 18.0, true});
-    Warehouse local_point("Пункт выдачи", 10.0, {"PVZ-Z2", 22.0, false});
+    Warehouse central_hub("Центральный склад");
+    // настраиваем зонирование (стеллажи с разными условиями)
+    central_hub.add_rack("STD-A1", 30.0, 20.0, false); // Обычный стеллаж
+    central_hub.add_rack("COLD-B1", 10.0, 3.0, false); // Холодильная зона
+    central_hub.add_rack("FRAG-C1", 10.0, 20.0, true); // Стеллаж с мягкими полками для хрупкого
 
-    // Добавляем обычный товар базового класса Item
+    Warehouse local_point("Пункт выдачи");
+    local_point.add_rack("PVZ-1", 10.0, 20.0, true);
+
+    std::cout << "--- 1. ПРЕЦЕДЕНТ: ПРИЕМКА И АВТО-РАСПРЕДЕЛЕНИЕ ПО СТЕЛЛАЖАМ ---\n";
     central_hub.add_item(new StandardItem("A-101", "Холодильник", "Бытовая техника", 0.8, 2.0, 0.7));
-
-    // Добавляем хрупкий товар производного класса FragileItem
     central_hub.add_item(new FragileItem("GL-501", "Люстра хрустальная", "Освещение", 0.5, 0.5, 0.5, 25.0, true));
     central_hub.add_item(new PerishableItem("ML-202", "Молоко 3.2%", "Продукты", 0.2, 0.3, 0.2, 4.0, 10));
 
-    std::cout << "--- Исходное состояние складов ---\n";
-    central_hub.print_inventory();
-    local_point.print_inventory();
+    std::cout << "\n--- 2. ПРЕЦЕДЕНТ: ПОИСК МЕСТОПОЛОЖЕНИЯ ТОВАРА ---\n";
+    std::cout << "Где люстра GL-501? -> " << central_hub.find_item_location("GL-501") << "\n";
+    std::cout << "Где молоко ML-202? -> " << central_hub.find_item_location("ML-202") << "\n\n";
 
-    // Перемещение хрупкого товара
-    std::cout << ">>> Перемещаем 'GL-501' в пункт выдачи <<<\n";
+    central_hub.print_inventory();
+
+    std::cout << "--- 3. ПРЕЦЕДЕНТ: ПЕРЕМЕЩЕНИЕ НА ДРУГОЙ СКЛАД ---\n";
     transfer_item(central_hub, local_point, "GL-501");
+    std::cout << "Где теперь люстра GL-501? -> " << local_point.find_item_location("GL-501") << "\n\n";
 
-    std::cout << "--- Состояние после перемещения ---\n";
-    central_hub.print_inventory();
     local_point.print_inventory();
 
     return 0;
