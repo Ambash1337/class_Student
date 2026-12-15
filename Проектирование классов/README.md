@@ -39,3 +39,68 @@
 1. Изымает указатель со стеллажа исходного склада (`from.take_item()`).
 2. Пытается разместить груз на подходящем стеллаже целевого склада (`to.add_item()`).
 3. Если на целевом складе нет места или подходящей по условиям зоны, срабатывает откат (*rollback*) — товар возвращается обратно на исходный склад. Физический объект в памяти остаётся прежним, меняется только его привязка к стеллажу.
+## Диаграмма классов (доработанная модель)
+```mermaid
+classDiagram
+    class Item {
+        <<abstract>>
+        -string sku
+        -string title
+        -string category
+        -double width
+        -double height
+        -double length
+        +get_sku() string
+        +get_title() string
+        +get_volume() double
+        +calculate_storage_cost() double*
+        +can_store_on(double, bool) bool
+        +print_info() void
+    }
+
+    class StandardItem {
+        +calculate_storage_cost() double
+    }
+
+    class FragileItem {
+        -double max_impact_force
+        -bool requires_cushioning
+        +calculate_storage_cost() double
+        +can_store_on(double, bool) bool
+        +print_info() void
+    }
+
+    class PerishableItem {
+        -double required_temp
+        -int shelf_life_days
+        +calculate_storage_cost() double
+        +can_store_on(double, bool) bool
+        +print_info() void
+    }
+
+    class Rack {
+        +string code
+        +double max_capacity
+        +double temperature
+        +bool has_cushioning
+        +vector~Item~ items
+        +get_used_volume() double
+    }
+
+    class Warehouse {
+        -string name
+        -vector~Rack~ racks
+        +add_rack(string, double, double, bool) void
+        +add_item(Item) bool
+        +find_item_location(string) string
+        +take_item(string) Item
+        +calculate_daily_revenue() double
+        +print_inventory() void
+    }
+
+    Item <|-- StandardItem
+    Item <|-- FragileItem
+    Item <|-- PerishableItem
+    Rack o-- Item : агрегация
+    Warehouse *-- Rack : композиция
+```
